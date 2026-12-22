@@ -1,0 +1,322 @@
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+#include <DHT.h>
+
+// ---------------- PIN CONFIGURATION ----------------
+
+#define SOIL_PIN 34
+#define WATER_PIN 32
+#define DHT_PIN 4
+#define DHT_TYPE DHT22
+
+#define RELAY_PIN 26
+
+#define RED_LED 16
+#define GREEN_LED 17
+#define YELLOW_LED 18
+
+// ---------------- OLED CONFIGURATION ----------------
+
+#define SCREEN_WIDTH 128
+#define SCREEN_HEIGHT 64
+#define OLED_RESET -1
+
+Adafruit_SSD1306 display(
+  SCREEN_WIDTH,
+  SCREEN_HEIGHT,
+  &Wire,
+  OLED_RESET
+);
+
+DHT dht(DHT_PIN, DHT_TYPE);
+
+// ---------------- SETTINGS ----------------
+
+// Adjust these after testing your soil sensor.
+const int DRY_SOIL_VALUE = 3200;
+const int WET_SOIL_VALUE = 1400;
+
+// Adjust after checking your water sensor.
+const int WATER_THRESHOLD = 1000;
+
+// Pump runs for a maximum of 5 seconds per watering cycle.
+const unsigned long MAX_PUMP_TIME = 5000;
+
+// Wait 30 seconds before another automatic watering attempt.
+const unsigned long PUMP_COOLDOWN = 30000;
+
+// Relay modules are commonly active LOW.
+// Change these two values if your relay works in reverse.
+#define RELAY_ON LOW
+#define RELAY_OFF HIGH
+
+// ---------------- VARIABLES ----------------
+
+bool pumpRunning = false;
+
+unsigned long pumpStartTime = 0;
+unsigned long lastPumpStopTime = 0;
+
+int soilValue = 0;
+int waterValue = 0;
+int soilPercent = 0;
+
+float temperature = 0;
+float humidity = 0;
+
+bool waterAvailable = false;
+
+// ---------------- PUMP FUNCTIONS ----------------
+
+void pumpON() {
+  digitalWrite(RELAY_PIN, RELAY_ON);
+  pumpRunning = true;
+  pumpStartTime = millis();
+
+  Serial.println("PUMP: ON");
+}
+
+void pumpOFF() {
+  digitalWrite(RELAY_PIN, RELAY_OFF);
+
+  if (pumpRunning) {
+    lastPumpStopTime = millis();
+  }
+
+  pumpRunning = false;
+
+  Serial.println("PUMP: OFF");
+}
+
+// ---------------- SETUP ----------------
+
+void setup() {
+
+  Serial.begin(115200);
+
+  pinMode(RELAY_PIN, OUTPUT);
+
+  pinMode(RED_LED, OUTPUT);
+  pinMode(GREEN_LED, OUTPUT);
+  pinMode(YELLOW_LED, OUTPUT);
+
+  // Keep pump OFF during startup.
+  digitalWrite(RELAY_PIN, RELAY_OFF);
+
+  digitalWrite(RED_LED, LOW);
+  digitalWrite(GREEN_LED, LOW);
+  digitalWrite(YELLOW_LED, LOW);
+
+  dht.begin();
+
+  Wire.begin(21, 22);
+
+  if (!display.begin(
+    SSD1306_SWITCHCAPVCC,
+    0x3C
+  )) {
+
+    Serial.println("OLED NOT DETECTED!");
+
+    while (true) {
+      pumpOFF();
+      delay(1000);
+    }
+  }
+
+  display.clearDisplay();
+
+  display.setTextSize(2);
+  display.setTextColor(SSD1306_WHITE);
+
+  display.setCursor(15, 15);
+  display.println("ROOTSYNC");
+
+  display.setTextSize(1);
+  display.setCursor(20, 40);
+  display.println("Smart Irrigation");
+
+  display.display();
+
+  delay(2000);
+
+  Serial.println("ROOTSYNC SYSTEM STARTED");
+}
+
+// ---------------- MAIN LOOP ----------------
+
+void loop() {
+
+  // Read sensors
+  soilValue = analogRead(SOIL_PIN);
+  waterValue = analogRead(WATER_PIN);
+
+  temperature = dht.readTemperature();
+  humidity = dht.readHumidity();
+
+  // Convert soil reading into percentage.
+  soilPercent = map(
+    soilValue,
+    DRY_SOIL_VALUE,
+    WET_SOIL_VALUE,
+    0,
+    100
+  );
+
+  soilPercent = constrain(soilPercent, 0, 100);
+
+  // Check water availability.
+  waterAvailable = (waterValue > WATER_THRESHOLD);
+
+  // ---------------- SERIAL MONITOR ----------------
+
+  Serial.println("-------------------------");
+
+  Serial.print("Soil Value: ");
+  Serial.println(soilValue);
+
+  Serial.print("Soil Moisture: ");
+  Serial.print(soilPercent);
+  Serial.println("%");
+
+  Serial.print("Water Level Sensor: ");
+  Serial.println(waterValue);
+
+  Serial.print("Water Available: ");
+  Serial.println(waterAvailable ? "YES" : "NO");
+
+  Serial.print("Temperature: ");
+  Serial.println(temperature);
+
+  Serial.print("Humidity: ");
+  Serial.println(humidity);
+
+  // ---------------- AUTOMATIC PUMP CONTROL ----------------
+
+  if (!waterAvailable) {
+
+    // No water in tank: pump must remain OFF.
+    pumpOFF();
+
+  }
+
+  else {
+
+    // Start watering when soil is dry.
+    if (!pumpRunning &&
+        soilPercent <= 35 &&
+        (millis() - lastPumpStopTime >= PUMP_COOLDOWN)) {
+
+      pumpON();
+
+    }
+
+    // Stop watering when soil has enough moisture.
+    if (pumpRunning && soilPercent >= 50) {
+
+      pumpOFF();
+
+    }
+
+    // Safety timeout: never run continuously.
+    if (pumpRunning &&
+        millis() - pumpStartTime >= MAX_PUMP_TIME) {
+
+      pumpOFF();
+
+      Serial.println("SAFETY: Pump timeout!");
+    }
+  }
+
+  // ---------------- LED INDICATORS ----------------
+
+  if (!waterAvailable) {
+
+    digitalWrite(RED_LED, HIGH);
+    digitalWrite(GREEN_LED, LOW);
+    digitalWrite(YELLOW_LED, LOW);
+
+  }
+
+  else if (soilPercent <= 35) {
+
+    digitalWrite(RED_LED, HIGH);
+    digitalWrite(GREEN_LED, LOW);
+    digitalWrite(YELLOW_LED, LOW);
+
+  }
+
+  else if (soilPercent >= 50) {
+
+    digitalWrite(RED_LED, LOW);
+    digitalWrite(GREEN_LED, HIGH);
+    digitalWrite(YELLOW_LED, LOW);
+
+  }
+
+  else {
+
+    digitalWrite(RED_LED, LOW);
+    digitalWrite(GREEN_LED, LOW);
+    digitalWrite(YELLOW_LED, HIGH);
+
+  }
+
+  // ---------------- OLED DISPLAY ----------------
+
+  display.clearDisplay();
+
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+
+  display.setCursor(0, 0);
+  display.println("ROOTSYNC MONITOR");
+
+  display.setCursor(0, 12);
+  display.print("Soil: ");
+  display.print(soilPercent);
+  display.println("%");
+
+  display.setCursor(0, 23);
+  display.print("Water: ");
+
+  if (waterAvailable) {
+    display.println("Available");
+  } else {
+    display.println("LOW!");
+  }
+
+  display.setCursor(0, 34);
+  display.print("Temp: ");
+
+  if (isnan(temperature)) {
+    display.println("Error");
+  } else {
+    display.print(temperature);
+    display.println(" C");
+  }
+
+  display.setCursor(0, 45);
+  display.print("Humidity: ");
+
+  if (isnan(humidity)) {
+    display.println("Error");
+  } else {
+    display.print(humidity);
+    display.println("%");
+  }
+
+  display.setCursor(0, 56);
+  display.print("Pump: ");
+
+  if (pumpRunning) {
+    display.println("ON");
+  } else {
+    display.println("OFF");
+  }
+
+  display.display();
+
+  delay(2000);
+}
